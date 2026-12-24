@@ -3,6 +3,9 @@ import os, json, base64, struct, UnityPy, io, yaml, re, hashlib, random, traceba
 from math import floor, ceil
 from zipfile import ZipFile, ZIP_DEFLATED
 from pathlib import Path
+from UnityPy.helpers.TypeTreeHelper import read_typetree
+from UnityPy.helpers.TypeTreeNode import TypeTreeNode
+from UnityPy.streams import EndianBinaryReader
 os.chdir(Path(__file__).resolve().parent)
 import urllib.parse
 import urllib.request
@@ -308,6 +311,7 @@ def load_assets(apk_path, check_changes=False):
                     except FileNotFoundError:
                         continue
                     if script_name == "GameInformation":
+                        raw = obj.get_raw_data()
                         get_typetree_version_code = lambda path: int(re.fullmatch(r"typetree_(\d+).*\.json", path.name)[1])
                         for typetree_path in sorted(Path("typetrees").glob("typetree_*.json"), key=get_typetree_version_code, reverse=True): # extracted using Il2CppDumper and TypeTreeGenerator, from libil2cpp.so and global-metadata.dat
                             typetree_version_code = get_typetree_version_code(typetree_path)
@@ -317,10 +321,13 @@ def load_assets(apk_path, check_changes=False):
                             with open(typetree_path, encoding="utf-8") as f:
                                 typetree = json.load(f)
                             try:
-                                game_information = obj.read_typetree(typetree["GameInformation"], check_read=False)
+                                # Omitting byte_size uses UnityPy's Python reader; a mismatched tree can crash UnityPyBoost.
+                                reader = EndianBinaryReader(raw, obj.reader.endian)
+                                node = TypeTreeNode.from_list(typetree["GameInformation"])
+                                game_information = read_typetree(node, reader, check_read=False)
                                 # verify that at least one song exists, and there is one difficulty & charter per level
                                 assert any(game_information["song"].values()) and all(len(i["difficulty"]) == len(i["charter"]) == len(i["levels"]) for v in game_information["song"].values() for i in v)
-                            except (ValueError, EOFError, KeyError, TypeError, AssertionError):
+                            except (ValueError, EOFError, KeyError, TypeError, AssertionError, struct.error):
                                 game_information = None
                                 print(f"Info: Typetree {typetree_path.name} failed, trying older typetrees")
                                 continue
