@@ -38,8 +38,11 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
 ## 设置
 
 - **下载后校验 MD5**（默认开启）：校验从 TapTap 下载的 APK
-- **导出 LowRes/Blur 曲绘**（默认关闭）：额外导出 `illustrationLowRes.jpg` 和 `illustrationBlur.jpg`（导出部分旧版本时需关闭此选项）
+- **导出 LowRes 曲绘**（默认关闭）：额外导出 `illustrationLowRes.jpg`
+- **导出 Blur 曲绘**（默认关闭）：额外导出 `illustrationBlur.jpg`
 - **音频格式**（默认 `WAV`）：可选择 `WAV`、`OGG` 或 `MP3`，选择 `OGG` 或 `MP3` 需要额外安装 `soundfile`（`pip install soundfile`）
+
+若原包缺少某种可选曲绘，导出时会自动跳过该项。例如，2.3.3 有 Blur 曲绘，但没有 LowRes 曲绘。
 
 ## 导出内容
 

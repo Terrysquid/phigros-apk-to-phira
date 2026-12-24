@@ -45,12 +45,16 @@ if os.path.exists(difficulties_path):
 config = {
     "apk_path": "",
     "check_md5": True,
-    "extra_illustration": False,
+    "illustration_lowres": False,
+    "illustration_blur": False,
     "audio_format": "WAV"
 }
 if os.path.exists("config.json"):
     with open("config.json", "r", encoding="utf-8") as f:
-        config.update(json.load(f))
+        saved_config = json.load(f)
+    if "extra_illustration" in saved_config:
+        config["illustration_lowres"] = config["illustration_blur"] = saved_config.pop("extra_illustration")
+    config.update(saved_config)
 output_indexes = [] # saved as list, to get corresponding index with candidates_listbox
 
 def i32(b,p): return struct.unpack_from("<i",b,p)[0], p+4 # int32
@@ -181,6 +185,14 @@ def get_download_data():
         result = json.loads(response.read().decode("utf-8"))
     return result["data"]["apk"]
 
+def get_extra_illustrations(song, index):
+    paths = {}
+    if config["illustration_lowres"]:
+        paths["illustrationLowRes"] = song.illustration_lowres[index] or song.default_illustration_lowres
+    if config["illustration_blur"]:
+        paths["illustrationBlur"] = song.illustration_blur[index] or song.default_illustration_blur
+    return {key: path for key, path in paths.items() if path}
+
 def generate_yaml(song, index, audio_format=None):
     if audio_format == None: audio_format = config["audio_format"]
     data = {
@@ -197,9 +209,8 @@ def generate_yaml(song, index, audio_format=None):
         "previewStart": song.preview_time,
         "previewEnd": song.preview_end_time
     }
-    if config["extra_illustration"]:
-        data["illustrationLowRes"] = "illustrationLowRes.jpg"
-        data["illustrationBlur"] = "illustrationBlur.jpg"
+    for key in get_extra_illustrations(song, index):
+        data[key] = f"{key}.jpg"
     data = {k: v for k, v in data.items() if v != ""}
     return yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
 
@@ -720,18 +731,16 @@ def export():
                     output_chart = get_content(data, ".json")
                     data = get_data(zf, song.illustration[index] or song.default_illustration, f"illustration for song {song.name}")
                     output_illustration = get_content(data, ".jpg")
-                    if config["extra_illustration"]:
-                        data = get_data(zf, song.illustration_lowres[index] or song.default_illustration_lowres, f"illustrationLowRes for song {song.name}")
-                        output_illustration_lowres = get_content(data, ".jpg")
-                        data = get_data(zf, song.illustration_blur[index] or song.default_illustration_blur, f"illustrationBlur for song {song.name}")
-                        output_illustration_blur = get_content(data, ".jpg")
+                    extra_illustrations = {}
+                    for key, path in get_extra_illustrations(song, index).items():
+                        data = get_data(zf, path, f"{key} for song {song.name}")
+                        extra_illustrations[key] = get_content(data, ".jpg")
                     with ZipFile(f"output/[{song.levels[index]} {song.difficulty[index]:.1f}] {sanitize_windows(song.name)} ({song_id}).zip", "w", compression=ZIP_DEFLATED) as output_zf:
                         output_zf.writestr(f"music.{audio_format.lower()}", output_music)
                         output_zf.writestr("chart.json", output_chart)
                         output_zf.writestr("illustration.jpg", output_illustration)
-                        if config["extra_illustration"]:
-                            output_zf.writestr("illustrationLowRes.jpg", output_illustration_lowres)
-                            output_zf.writestr("illustrationBlur.jpg", output_illustration_blur)
+                        for key, content in extra_illustrations.items():
+                            output_zf.writestr(f"{key}.jpg", content)
                         output_zf.writestr("info.yml", generate_yaml(song, index, audio_format))
                     root.after(0, lambda cnt=count: progress_bar.config(value=cnt))
                     root.after(0, lambda cnt=count: set_info(f"正在导出: {cnt}/{len(selected_indexes)}"))
@@ -779,7 +788,8 @@ def settings():
 
     def apply():
         config["check_md5"] = check_md5_var.get()
-        config["extra_illustration"] = extra_illustration_var.get()
+        config["illustration_lowres"] = illustration_lowres_var.get()
+        config["illustration_blur"] = illustration_blur_var.get()
         config["audio_format"] = audio_format_var.get()
         save_config()
         window.destroy()
@@ -790,11 +800,14 @@ def settings():
     check_md5_var = tk.BooleanVar(value=config["check_md5"])
     check_md5_check = ttk.Checkbutton(settings_frame, text="下载后校验 MD5", variable=check_md5_var)
     check_md5_check.grid(row=0, column=0, sticky="w")
-    extra_illustration_var = tk.BooleanVar(value=config["extra_illustration"]) # export illustrationLowRes and illustrationBlur
-    extra_illustration_check = ttk.Checkbutton(settings_frame, text="导出 LowRes/Blur 曲绘", variable=extra_illustration_var)
-    extra_illustration_check.grid(row=1, column=0, sticky="w")
+    illustration_lowres_var = tk.BooleanVar(value=config["illustration_lowres"])
+    illustration_lowres_check = ttk.Checkbutton(settings_frame, text="导出 LowRes 曲绘", variable=illustration_lowres_var)
+    illustration_lowres_check.grid(row=1, column=0, sticky="w")
+    illustration_blur_var = tk.BooleanVar(value=config["illustration_blur"])
+    illustration_blur_check = ttk.Checkbutton(settings_frame, text="导出 Blur 曲绘", variable=illustration_blur_var)
+    illustration_blur_check.grid(row=2, column=0, sticky="w")
     audio_frame = ttk.Frame(settings_frame)
-    audio_frame.grid(row=2, column=0, sticky="w")
+    audio_frame.grid(row=3, column=0, sticky="w")
     ttk.Label(audio_frame, text="导出音频格式: ").grid(row=0, column=0, sticky="w")
     audio_format_var = tk.StringVar(value=config["audio_format"])
     audio_format_combo = ttk.Combobox(audio_frame, textvariable=audio_format_var, values=["WAV", "OGG", "MP3"], state="readonly", width=6)
