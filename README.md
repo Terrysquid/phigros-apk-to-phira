@@ -12,6 +12,7 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
       - 选择文件 / 从TapTap下载文件（输入路径：`input/`）
       - 加载 / 检查并加载
       - 检查并加载会记录曲目ID、定数、谱面文件，并比对上一次记录，便于发现新曲 / 定数 / 谱面变化
+      - 每次检查成功后，以当前 APK/XAPK 更新比较记录，移除已不存在的曲目 / 谱面记录；因此可先加载旧版本，再加载新版本来查看变化
 
    2. **搜索曲目（可以留空）**
       - 搜索曲目名称 / ID
@@ -19,9 +20,9 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
          - `Other` 包含 `Legacy` 等特殊难度
       - 筛选定数范围
       - 高级筛选（需要检查并加载）
-         - 新曲：首次记录的曲目
-         - 新谱：已有曲目中首次记录的谱面
-         - 改谱：已有曲目中发生变化的谱面
+         - 新曲：相较上次检查新增的曲目
+         - 新谱：已有曲目中相较上次检查新增的谱面
+         - 改谱：已有曲目中相较上次检查发生变化的谱面
    
    3. **选择曲目**
       - 在候选曲目列表中，
@@ -69,3 +70,4 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
 
 - APK 的路径会自动保存，设置在点击“应用”后保存到 `config.json`
 - `data/song_ids.json`、`data/difficulties.json`、`data/asset_hashes.json`会在检查并加载时自动生成，用于检测新曲 / 定数 / 谱面变化
+- `data/checked_apk.json`缓存上次检查结果，其中 `deleted_song_ids`记录相较上次检查缺少的曲目 ID，不在界面显示，也不会删除 APK/XAPK 或导出的 ZIP

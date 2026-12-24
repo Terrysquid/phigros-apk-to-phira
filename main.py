@@ -26,7 +26,7 @@ difficulties_path = "data/difficulties.json"
 checked_apk_path = "data/checked_apk.json"
 
 songs = {}
-song_ids = set() # recorded song IDs, used to check for new songs
+song_ids = set() # song IDs from the last checked APK, used to check for new songs
 if os.path.exists(song_ids_path):
     with open(song_ids_path, "r", encoding="utf-8") as f:
         song_ids = set(json.load(f))
@@ -279,6 +279,8 @@ def load_assets(apk_path, check_changes=False):
         new_song_ids.clear()
         new_charts.clear()
         changed_charts.clear()
+        current_asset_hashes = {}
+        current_difficulties = {}
     with GameZip(apk_path) as zf:
         with zf.open("assets/aa/catalog.json") as f:
             j = json.load(f)
@@ -354,10 +356,9 @@ def load_assets(apk_path, check_changes=False):
                     song.illustration = [""] * len(song.levels)
                     song.illustration_lowres = [""] * len(song.levels)
                     song.illustration_blur = [""] * len(song.levels)
-                    if check_changes and song_id not in song_ids:
+                    if check_changes and song_id not in song_ids and song_id not in new_song_ids:
                         last_index = next(j for j in range(len(song.difficulty) - 1, -1, -1) if song.difficulty[j] != 0)
                         print(f"Info: New song ID found (GameInformation): [{song.levels[last_index]} {song.difficulty[last_index]:.1f}] {song_id}")
-                        song_ids.add(song_id)
                         new_song_ids.add(song_id)
                     song.preview_time = i["previewTime"]
                     song.preview_end_time = i.get("previewEndTime", "") # legacy versions missing previewEndTime
@@ -373,7 +374,7 @@ def load_assets(apk_path, check_changes=False):
                                         print(f"Info: New level for {song_id}: {level} ({n:.1f})")
                                     else:
                                         print(f"Info: Difficulty changed for {song_id} {level}: {o:.1f} -> {n:.1f}")
-                        difficulties[song_id] = new
+                        current_difficulties[song_id] = new
             print(f"Info: {len(songs)} songs found in GameInformation")
         else:
             print(f"Info: Using assets-only mode due to missing or unsupported GameInformation")
@@ -424,9 +425,8 @@ def load_assets(apk_path, check_changes=False):
         root.after(0, lambda: set_info(f"{'正在检查并加载' if check_changes else '正在加载'}: 0/{len(output)}"))
         for count, (key, value) in enumerate(output, start=1):
             song_id, file_name = key.split("/")
-            if check_changes and song_id not in song_ids:
+            if check_changes and song_id not in song_ids and song_id not in new_song_ids:
                 print(f"Info: New song ID found (asset file): {song_id}")
-                song_ids.add(song_id)
                 new_song_ids.add(song_id)
             song = get_song(song_id)
             path = "assets/aa/Android/" + value
@@ -461,7 +461,7 @@ def load_assets(apk_path, check_changes=False):
                         else:
                             print(f"Info: Asset changed: {key}")
                             changed_charts.add((song_id, level))
-                    asset_hashes[key] = new_hash
+                    current_asset_hashes[key] = new_hash
             elif suffix in [".jpg",".png"]:
                 if stem.lower() == "illustration": song.default_illustration = path
                 elif stem.lower() == "illustrationlowres": song.default_illustration_lowres = path
@@ -477,19 +477,30 @@ def load_assets(apk_path, check_changes=False):
             root.after(0, lambda cnt=count: progress_bar.config(value=cnt))
             root.after(0, lambda cnt=count: set_info(f"{'正在检查并加载' if check_changes else '正在加载'}: {cnt}/{len(output)}"))
     if check_changes:
+        if not current_asset_hashes:
+            raise ValueError("No charts found")
+        current_song_ids = set(songs)
+        deleted_song_ids = song_ids - current_song_ids
         with open(song_ids_path, "w", encoding="utf-8") as f:
-            json.dump(sorted(song_ids), f, ensure_ascii=False, indent=2)
+            json.dump(sorted(current_song_ids), f, ensure_ascii=False, indent=2)
         with open(asset_hashes_path, "w", encoding="utf-8") as f:
-            json.dump(asset_hashes, f, ensure_ascii=False, indent=2)
+            json.dump(current_asset_hashes, f, ensure_ascii=False, indent=2)
         with open(difficulties_path, "w", encoding="utf-8") as f:
-            json.dump(difficulties, f, ensure_ascii=False, indent=2)
+            json.dump(current_difficulties, f, ensure_ascii=False, indent=2)
         with open(checked_apk_path, "w", encoding="utf-8") as f:
             json.dump({
                 "file": file_info(apk_path),
                 "new_song_ids": list(new_song_ids),
+                "deleted_song_ids": sorted(deleted_song_ids),
                 "new_charts": [list(i) for i in new_charts],
                 "changed_charts": [list(i) for i in changed_charts]
             }, f, ensure_ascii=False, indent=2)
+        song_ids.clear()
+        song_ids.update(current_song_ids)
+        asset_hashes.clear()
+        asset_hashes.update(current_asset_hashes)
+        difficulties.clear()
+        difficulties.update(current_difficulties)
 def search():
     output_id = id_var.get()
     output_levels = [level for level in level_vars if level_vars[level].get()]
@@ -635,7 +646,7 @@ def load():
     try:
         with open(checked_apk_path, "r", encoding="utf-8") as f:
             checked_apk = json.load(f)
-            check_changes = checked_apk.get("file") != file_info(apk_path) or "changed_charts" not in checked_apk
+            check_changes = checked_apk.get("file") != file_info(apk_path) or "changed_charts" not in checked_apk or "deleted_song_ids" not in checked_apk
             if not check_changes:
                 new_song_ids.clear()
                 new_song_ids.update(checked_apk.get("new_song_ids", []))
@@ -893,15 +904,15 @@ misc_frame.grid(row=3, column=1, sticky="w")
 new_song_var = tk.BooleanVar(value=False)
 new_song_check = ttk.Checkbutton(misc_frame, text="新曲", variable=new_song_var, command=search)
 new_song_check.grid(row=0, column=0, sticky="w")
-ToolTip(new_song_check, "首次记录的曲目")
+ToolTip(new_song_check, "相较上次检查新增的曲目")
 new_chart_var = tk.BooleanVar(value=False)
 new_chart_check = ttk.Checkbutton(misc_frame, text="新谱", variable=new_chart_var, command=search)
 new_chart_check.grid(row=0, column=1, sticky="w")
-ToolTip(new_chart_check, "已有曲目中首次记录的谱面")
+ToolTip(new_chart_check, "已有曲目中相较上次检查新增的谱面")
 changed_chart_var = tk.BooleanVar(value=False)
 changed_chart_check = ttk.Checkbutton(misc_frame, text="改谱", variable=changed_chart_var, command=search)
 changed_chart_check.grid(row=0, column=2, sticky="w")
-ToolTip(changed_chart_check, "已有曲目中发生变化的谱面")
+ToolTip(changed_chart_check, "已有曲目中相较上次检查发生变化的谱面")
 #
 clear_button = ttk.Button(search_frame, text="清空", width=6, command=clear_search)
 clear_button.grid(row=3, column=2, sticky="e")
