@@ -246,6 +246,15 @@ def add_level(song, level):
         song.illustration_lowres.append("")
         song.illustration_blur.append("")
 
+def fill_legacy_metadata(song_groups):
+    # Some 1.6.x songs list Legacy without its difficulty or charter.
+    for group in song_groups.values():
+        for item in group:
+            levels = item["levels"]
+            if levels and levels[-1] == "Legacy" and len(item["difficulty"]) == len(item["charter"]) == len(levels) - 1:
+                item["difficulty"].append(0.0)
+                item["charter"].append("")
+
 def get_data(zf, path, description):
     assert path != "", f"Missing {description}"
     with zf.open(path) as f:
@@ -313,8 +322,12 @@ def load_assets(apk_path, check_changes=False):
             else:
                 level_paths = ["assets/bin/Data/data.unity3d"]
             for level_path in level_paths:
-                with zf.open(level_path) as f:
-                    env = UnityPy.load(f.read())
+                if level_path == "assets/bin/Data/data.unity3d":
+                    # In split 1.6.x releases, both the APK and OBB can contain data.unity3d.
+                    env = UnityPy.load(*(archive.read(level_path) for archive in zf.zips if level_path in archive.namelist()))
+                else:
+                    with zf.open(level_path) as f:
+                        env = UnityPy.load(f.read())
                 for obj in env.objects:
                     if obj.type.name != "MonoBehaviour": continue
                     data = obj.read(check_read=False)
@@ -323,7 +336,7 @@ def load_assets(apk_path, check_changes=False):
                         script_name = data.m_Script.read().m_Name
                     except FileNotFoundError:
                         continue
-                    if script_name == "GameInformation":
+                    if script_name in ("GameInformation", "SongsBase"):
                         raw = obj.get_raw_data()
                         get_typetree_version_code = lambda path: int(re.fullmatch(r"typetree_(\d+).*\.json", path.name)[1])
                         for typetree_path in sorted(Path("typetrees").glob("typetree_*.json"), key=get_typetree_version_code, reverse=True): # extracted using Il2CppDumper and TypeTreeGenerator, from libil2cpp.so and global-metadata.dat
@@ -333,11 +346,15 @@ def load_assets(apk_path, check_changes=False):
                                 continue
                             with open(typetree_path, encoding="utf-8") as f:
                                 typetree = json.load(f)
+                            if script_name not in typetree: continue
                             try:
                                 # Omitting byte_size uses UnityPy's Python reader; a mismatched tree can crash UnityPyBoost.
                                 reader = EndianBinaryReader(raw, obj.reader.endian)
-                                node = TypeTreeNode.from_list(typetree["GameInformation"])
+                                node = TypeTreeNode.from_list(typetree[script_name])
                                 game_information = read_typetree(node, reader, check_read=False)
+                                if script_name == "SongsBase":
+                                    assert reader.Position == len(raw)
+                                    fill_legacy_metadata(game_information["song"])
                                 # verify that at least one song exists, and there is one difficulty & charter per level
                                 assert any(game_information["song"].values()) and all(len(i["difficulty"]) == len(i["charter"]) == len(i["levels"]) for v in game_information["song"].values() for i in v)
                             except (ValueError, EOFError, KeyError, TypeError, AssertionError, struct.error):
@@ -369,7 +386,7 @@ def load_assets(apk_path, check_changes=False):
                     song.illustration_blur = [""] * len(song.levels)
                     if check_changes and song_id not in song_ids and song_id not in new_song_ids:
                         last_index = next(j for j in range(len(song.difficulty) - 1, -1, -1) if song.difficulty[j] != 0)
-                        print(f"Info: New song ID found (GameInformation): [{song.levels[last_index]} {song.difficulty[last_index]:.1f}] {song_id}")
+                        print(f"Info: New song ID found ({script_name}): [{song.levels[last_index]} {song.difficulty[last_index]:.1f}] {song_id}")
                         new_song_ids.add(song_id)
                     song.preview_time = i["previewTime"]
                     song.preview_end_time = i.get("previewEndTime", "") # legacy versions missing previewEndTime
@@ -386,9 +403,9 @@ def load_assets(apk_path, check_changes=False):
                                     else:
                                         print(f"Info: Difficulty changed for {song_id} {level}: {o:.1f} -> {n:.1f}")
                         current_difficulties[song_id] = new
-            print(f"Info: {len(songs)} songs found in GameInformation")
+            print(f"Info: {len(songs)} songs found in {script_name}")
         else:
-            print(f"Info: Using assets-only mode due to missing or unsupported GameInformation")
+            print("Info: Using assets-only mode due to missing or unsupported song metadata")
             assets_only = True
 
         output = []
