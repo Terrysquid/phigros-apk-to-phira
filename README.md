@@ -73,6 +73,7 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
 
 | 版本号 | 版本 |
 | ---: | --- |
+| 42 | 1.6.5 |
 | 50 | 1.6.11 |
 | 51 | 2.0.0 |
 | 52 | 2.0.1 |

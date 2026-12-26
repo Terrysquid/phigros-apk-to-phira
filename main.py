@@ -426,8 +426,10 @@ def load_assets(apk_path, check_changes=False):
         # remove unity GUIDs (half of them are GUIDs)
         output = [i for i in output if not (len(i[0]) == 32 and all(c in "0123456789abcdef" for c in i[0]))]
         assert len(output) * 2 == temp, f"GUID removal error/inconsistency with {temp} -> {len(output)}"
-        # remove non-assets
-        output = [(i[0][14:],i[1]) for i in output if i[0].startswith("Assets/Tracks/") and not i[0].startswith("Assets/Tracks/#")]
+        # remove non-track assets, support April Fools assets without the Assets/Tracks/ prefix (1.6.5)
+        output = [(key.removeprefix("Assets/Tracks/"), value) for key, value in output
+                  if key.startswith("Assets/Tracks/") or re.fullmatch(r"[^/]+\.\d+/[^/]+", key)]
+        output = [(key, value) for key, value in output if not key.startswith("#")]
         # sort output, prioritize 1. in songs 2. alphabetic, prevent special songs being treated earlier than normal songs
         output.sort(key=lambda x: (x[0].split("/")[0] not in songs, x[0]))
         print(f"Info: {len(output)} assets found")
