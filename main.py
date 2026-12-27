@@ -92,6 +92,7 @@ class GameZip:
     def __init__(self, path):
         self.zips = []
         self.files = {}
+        self.scenes = None
         outer = ZipFile(path)
         self.add_zip(outer)
         if Path(path).suffix.lower() == ".xapk":
@@ -107,7 +108,16 @@ class GameZip:
         if path not in self.files:
             raise FileNotFoundError(path)
         return self.files[path].open(path)
+    def get_scenes(self):
+        if self.scenes is None:
+            path = "assets/bin/Data/data.unity3d"
+            if path not in self.files:
+                raise FileNotFoundError(path)
+            # In split 1.6.x releases, both the APK and OBB can contain data.unity3d
+            self.scenes = UnityPy.load(*(archive.read(path) for archive in self.zips if path in archive.namelist()))
+        return self.scenes
     def close(self):
+        self.scenes = None
         for zf in self.zips:
             zf.close()
     def __enter__(self):
@@ -370,8 +380,7 @@ def load_assets(apk_path, check_changes=False):
                 level_paths = ["assets/bin/Data/data.unity3d"]
             for level_path in level_paths:
                 if level_path == "assets/bin/Data/data.unity3d":
-                    # In split 1.6.x releases, both the APK and OBB can contain data.unity3d.
-                    env = UnityPy.load(*(archive.read(level_path) for archive in zf.zips if level_path in archive.namelist()))
+                    env = zf.get_scenes()
                 else:
                     with zf.open(level_path) as f:
                         env = UnityPy.load(f.read())
