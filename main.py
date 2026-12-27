@@ -292,6 +292,57 @@ def convert_audio(content, audio_format):
                 output.write(block)
     return buf.getvalue()
 
+def parse_catalog(catalog):
+    data_key = base64.b64decode(catalog["m_KeyDataString"])
+    data_bucket = base64.b64decode(catalog["m_BucketDataString"])
+    data_entry = base64.b64decode(catalog["m_EntryDataString"])
+    count, p_bucket = u32(data_bucket, 0)
+    for _ in range(count):
+        p_key, p_bucket = u32(data_bucket, p_bucket)
+        typ = data_key[p_key]; p_key += 1
+        assert typ in [0,1,4], f"Unknown typ = {typ}"
+        if typ == 0: # ascii
+            key, p_key = utf8(data_key, p_key)
+        elif typ == 1: # mixed
+            key, p_key = utf16(data_key, p_key)
+        elif typ == 4: # integer
+            key, p_key = u32(data_key, p_key)
+        length, p_bucket = u32(data_bucket, p_bucket)
+        entries = []
+        for _ in range(length):
+            index, p_bucket = u32(data_bucket, p_bucket)
+            p_entry = 4 + 28 * index
+            internal_id, _ = u32(data_entry, p_entry)
+            dependency, _ = i32(data_entry, p_entry + 8)
+            entries.append((internal_id, dependency))
+        yield key, entries
+
+def get_track_assets(catalog):
+    internal_ids = catalog["m_InternalIds"]
+    entries = list(parse_catalog(catalog))
+    output = []
+    for key, locations in entries:
+        # Multiple locations for the same key should point to the same bundle.
+        entry = locations[0][1]
+        assert all(dependency == entry for _, dependency in locations), "Different entries referred error"
+        if entry == -1: continue
+        value = entries[entry][0]
+        if not isinstance(value, str) or not value.endswith(".bundle"): continue
+        if len(value) != 32 + 7:
+            value = internal_ids[entry].rsplit("/", 1)[-1]
+        if value.endswith(".bundle"):
+            output.append((key, "assets/aa/Android/" + value))
+
+    temp = len(output)
+    # remove unity GUIDs (half of them are GUIDs)
+    output = [i for i in output if not (len(i[0]) == 32 and all(c in "0123456789abcdef" for c in i[0]))]
+    assert len(output) * 2 == temp, f"GUID removal error/inconsistency with {temp} -> {len(output)}"
+    # remove non-track assets, support April Fools assets without the Assets/Tracks/ prefix (1.6.5)
+    output = [(key.removeprefix("Assets/Tracks/"), value) for key, value in output
+              if key.startswith("Assets/Tracks/") or re.fullmatch(r"[^/]+\.\d+/[^/]+", key)]
+    output = [(key, value) for key, value in output if not key.startswith("#")]
+    return output
+
 def load_assets(apk_path, check_changes=False):
     global assets_only
     assets_only = False
@@ -303,11 +354,7 @@ def load_assets(apk_path, check_changes=False):
         current_difficulties = {}
     with GameZip(apk_path) as zf:
         with zf.open("assets/aa/catalog.json") as f:
-            j = json.load(f)
-        data_key = base64.b64decode(j["m_KeyDataString"])
-        data_bucket = base64.b64decode(j["m_BucketDataString"])
-        data_entry = base64.b64decode(j["m_EntryDataString"])
-        internal_ids = j["m_InternalIds"]
+            catalog = json.load(f)
         print("Info: Input files found")
 
         game_information = None
@@ -408,58 +455,19 @@ def load_assets(apk_path, check_changes=False):
             print("Info: Using assets-only mode due to missing or unsupported song metadata")
             assets_only = True
 
-        output = []
-        p_bucket = 0x0 # pointer
-        count, p_bucket = u32(data_bucket, p_bucket)
-        for i in range(count):
-            p_key, p_bucket = u32(data_bucket, p_bucket)
-            typ = data_key[p_key]; p_key += 1
-            assert typ in [0,1,4], f"Unknown typ = {typ}"
-            if typ == 0: # ascii
-                key, p_key = utf8(data_key, p_key)
-            elif typ == 1: # mixed
-                key, p_key = utf16(data_key, p_key)
-            elif typ == 4: # integer
-                key, p_key = u32(data_key, p_key)
-            length, p_bucket = u32(data_bucket, p_bucket)
-            for ii in range(length): # this length seems useless, the two entries are always referring to the same entry
-                p_entry, p_bucket = u32(data_bucket, p_bucket)
-                p_entry = 4 + 28 * p_entry + 8
-                if ii == 0: entry = i32(data_entry, p_entry)[0]
-                if ii > 0: assert entry == i32(data_entry, p_entry)[0], "Different entries referred error"
-            output.append((key, entry))
-        for i, j in enumerate(output):
-            key, entry = j
-            if entry != -1: # a value
-                value = output[entry][0]
-                if isinstance(value, str) and value.endswith(".bundle"):
-                    if len(value) != 32 + 7:
-                        value = internal_ids[entry].rsplit("/", 1)[-1]
-                    output[i] = (key, value)
-
-        # remove keys with non-bundle values
-        output = [i for i in output if isinstance(i[1], str) and i[1].endswith(".bundle")]
-        temp = len(output)
-        # remove unity GUIDs (half of them are GUIDs)
-        output = [i for i in output if not (len(i[0]) == 32 and all(c in "0123456789abcdef" for c in i[0]))]
-        assert len(output) * 2 == temp, f"GUID removal error/inconsistency with {temp} -> {len(output)}"
-        # remove non-track assets, support April Fools assets without the Assets/Tracks/ prefix (1.6.5)
-        output = [(key.removeprefix("Assets/Tracks/"), value) for key, value in output
-                  if key.startswith("Assets/Tracks/") or re.fullmatch(r"[^/]+\.\d+/[^/]+", key)]
-        output = [(key, value) for key, value in output if not key.startswith("#")]
+        output = get_track_assets(catalog)
         # sort output, prioritize 1. in songs 2. alphabetic, prevent special songs being treated earlier than normal songs
         output.sort(key=lambda x: (x[0].split("/")[0] not in songs, x[0]))
         print(f"Info: {len(output)} assets found")
 
         root.after(0, lambda: progress_bar.config(maximum=len(output), value=0))
         root.after(0, lambda: set_info(f"{'正在检查并加载' if check_changes else '正在加载'}: 0/{len(output)}"))
-        for count, (key, value) in enumerate(output, start=1):
+        for count, (key, path) in enumerate(output, start=1):
             song_id, file_name = key.split("/")
             if check_changes and song_id not in song_ids and song_id not in new_song_ids:
                 print(f"Info: New song ID found (asset file): {song_id}")
                 new_song_ids.add(song_id)
             song = get_song(song_id)
-            path = "assets/aa/Android/" + value
             suffix = Path(file_name).suffix
             stem = Path(file_name).stem
             if suffix == ".c9Locked": continue
