@@ -353,6 +353,58 @@ def get_track_assets(catalog):
     output = [(key, value) for key, value in output if not key.startswith("#")]
     return output
 
+def load_new_game_information(zf, version_code=None):
+    level_paths = []
+    if version_code != None: print(f"Info: Got version code {version_code}")
+    if "assets/bin/Data/globalgamemanagers.assets" in zf.files:
+        with zf.open("assets/bin/Data/globalgamemanagers.assets") as src:
+            with open("globalgamemanagers.assets","wb") as dst:
+                dst.write(src.read()) # Important: PPtr.py in UnityPy will use this for data.m_Script.read()
+        level_paths = sorted([path for path in zf.files if re.fullmatch(r"assets/bin/Data/level\d+", path)], key=lambda x: int(x[21:]))
+    elif "assets/bin/Data/data.unity3d" in zf.files:
+        level_paths = ["assets/bin/Data/data.unity3d"]
+    for level_path in level_paths:
+        if level_path == "assets/bin/Data/data.unity3d":
+            env = zf.get_scenes()
+        else:
+            with zf.open(level_path) as f:
+                env = UnityPy.load(f.read())
+        for obj in env.objects:
+            if obj.type.name != "MonoBehaviour": continue
+            data = obj.read(check_read=False)
+            if data.m_Script.m_PathID == 0: continue
+            try:
+                script_name = data.m_Script.read().m_Name
+            except FileNotFoundError:
+                continue
+            if script_name in ("GameInformation", "SongsBase"):
+                raw = obj.get_raw_data()
+                get_typetree_version_code = lambda path: int(re.fullmatch(r"typetree_(\d+).*\.json", path.name)[1])
+                for typetree_path in sorted(Path("typetrees").glob("typetree_*.json"), key=get_typetree_version_code, reverse=True): # extracted using Il2CppDumper and TypeTreeGenerator, from libil2cpp.so and global-metadata.dat
+                    typetree_version_code = get_typetree_version_code(typetree_path)
+                    if version_code != None and version_code < typetree_version_code:
+                        print(f"Info: Skipped typetree {typetree_path.name} for incompatible version code")
+                        continue
+                    with open(typetree_path, encoding="utf-8") as f:
+                        typetree = json.load(f)
+                    if script_name not in typetree: continue
+                    try:
+                        # omit byte_size to use the slower Python reader, avoiding native UnityPyBoost crashes on mismatched typetrees
+                        reader = EndianBinaryReader(raw, obj.reader.endian)
+                        node = TypeTreeNode.from_list(typetree[script_name])
+                        game_information = read_typetree(node, reader, check_read=False)
+                        if script_name == "SongsBase":
+                            assert reader.Position == len(raw)
+                            fill_legacy_metadata(game_information["song"])
+                        # verify that at least one song exists, and there is one difficulty & charter per level
+                        assert any(game_information["song"].values()) and all(len(i["difficulty"]) == len(i["charter"]) == len(i["levels"]) for v in game_information["song"].values() for i in v)
+                        print(f"Info: Typetree {typetree_path.name} succeeded")
+                        return game_information
+                    except (ValueError, EOFError, KeyError, TypeError, AssertionError, struct.error):
+                        print(f"Info: Typetree {typetree_path.name} failed, trying older typetrees")
+    print("Info: No compatible typetree succeeded, using assets-only mode")
+    return None
+
 def load_assets(apk_path, check_changes=False):
     global assets_only
     assets_only = False
@@ -367,62 +419,8 @@ def load_assets(apk_path, check_changes=False):
             catalog = json.load(f)
         print("Info: Input files found")
 
-        game_information = None
         version_code = get_version_code(apk_path)
-        if version_code != None: print(f"Info: Got version code {version_code}")
-        if "assets/bin/Data/globalgamemanagers.assets" in zf.files or "assets/bin/Data/data.unity3d" in zf.files:
-            if "assets/bin/Data/globalgamemanagers.assets" in zf.files: # has game managers
-                with zf.open("assets/bin/Data/globalgamemanagers.assets") as src:
-                    with open("globalgamemanagers.assets","wb") as dst:
-                        dst.write(src.read()) # Important: PPtr.py in UnityPy will use this for data.m_Script.read()
-                level_paths = sorted([path for path in zf.files if re.fullmatch(r"assets/bin/Data/level\d+", path)], key=lambda x: int(x[21:]))
-            else:
-                level_paths = ["assets/bin/Data/data.unity3d"]
-            for level_path in level_paths:
-                if level_path == "assets/bin/Data/data.unity3d":
-                    env = zf.get_scenes()
-                else:
-                    with zf.open(level_path) as f:
-                        env = UnityPy.load(f.read())
-                for obj in env.objects:
-                    if obj.type.name != "MonoBehaviour": continue
-                    data = obj.read(check_read=False)
-                    if data.m_Script.m_PathID == 0: continue
-                    try:
-                        script_name = data.m_Script.read().m_Name
-                    except FileNotFoundError:
-                        continue
-                    if script_name in ("GameInformation", "SongsBase"):
-                        raw = obj.get_raw_data()
-                        get_typetree_version_code = lambda path: int(re.fullmatch(r"typetree_(\d+).*\.json", path.name)[1])
-                        for typetree_path in sorted(Path("typetrees").glob("typetree_*.json"), key=get_typetree_version_code, reverse=True): # extracted using Il2CppDumper and TypeTreeGenerator, from libil2cpp.so and global-metadata.dat
-                            typetree_version_code = get_typetree_version_code(typetree_path)
-                            if version_code != None and version_code < typetree_version_code:
-                                print(f"Info: Skipped typetree {typetree_path.name} for incompatible version code")
-                                continue
-                            with open(typetree_path, encoding="utf-8") as f:
-                                typetree = json.load(f)
-                            if script_name not in typetree: continue
-                            try:
-                                # Omitting byte_size uses UnityPy's Python reader; a mismatched tree can crash UnityPyBoost.
-                                reader = EndianBinaryReader(raw, obj.reader.endian)
-                                node = TypeTreeNode.from_list(typetree[script_name])
-                                game_information = read_typetree(node, reader, check_read=False)
-                                if script_name == "SongsBase":
-                                    assert reader.Position == len(raw)
-                                    fill_legacy_metadata(game_information["song"])
-                                # verify that at least one song exists, and there is one difficulty & charter per level
-                                assert any(game_information["song"].values()) and all(len(i["difficulty"]) == len(i["charter"]) == len(i["levels"]) for v in game_information["song"].values() for i in v)
-                            except (ValueError, EOFError, KeyError, TypeError, AssertionError, struct.error):
-                                game_information = None
-                                print(f"Info: Typetree {typetree_path.name} failed, trying older typetrees")
-                                continue
-                            print(f"Info: Typetree {typetree_path.name} succeeded")
-                            break
-                        else:
-                            print("Info: No compatible typetree succeeded, using assets-only mode")
-                        break
-                if game_information != None: break
+        game_information = load_new_game_information(zf, version_code)
         if game_information != None:
             for k,v in game_information["song"].items():
                 for i in v:
@@ -442,7 +440,7 @@ def load_assets(apk_path, check_changes=False):
                     song.illustration_blur = [""] * len(song.levels)
                     if check_changes and song_id not in song_ids and song_id not in new_song_ids:
                         last_index = next(j for j in range(len(song.difficulty) - 1, -1, -1) if song.difficulty[j] != 0)
-                        print(f"Info: New song ID found ({script_name}): [{song.levels[last_index]} {song.difficulty[last_index]:.1f}] {song_id}")
+                        print(f"Info: New song ID found: [{song.levels[last_index]} {song.difficulty[last_index]:.1f}] {song_id}")
                         new_song_ids.add(song_id)
                     song.preview_time = i["previewTime"]
                     song.preview_end_time = i.get("previewEndTime", "") # legacy versions missing previewEndTime
@@ -459,7 +457,7 @@ def load_assets(apk_path, check_changes=False):
                                     else:
                                         print(f"Info: Difficulty changed for {song_id} {level}: {o:.1f} -> {n:.1f}")
                         current_difficulties[song_id] = new
-            print(f"Info: {len(songs)} songs found in {script_name}")
+            print(f"Info: {len(songs)} songs found")
         else:
             print("Info: Using assets-only mode due to missing or unsupported song metadata")
             assets_only = True
@@ -548,6 +546,7 @@ def load_assets(apk_path, check_changes=False):
         asset_hashes.update(current_asset_hashes)
         difficulties.clear()
         difficulties.update(current_difficulties)
+
 def search():
     output_id = id_var.get()
     output_levels = [level for level in level_vars if level_vars[level].get()]
