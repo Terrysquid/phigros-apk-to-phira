@@ -104,17 +104,34 @@ class GameZip:
         self.zips.append(zf)
         for name in zf.namelist():
             self.files[name] = zf
+            path, _, index = name.rpartition(".split")
+            if path and index.isdecimal():
+                parts = self.files.setdefault(path, {})
+                if isinstance(parts, dict):
+                    parts[int(index)] = name
     def open(self, path):
         if path not in self.files:
             raise FileNotFoundError(path)
-        return self.files[path].open(path)
+        source = self.files[path]
+        if isinstance(source, ZipFile):
+            return source.open(path)
+        data = io.BytesIO()
+        for i in range(len(source)):
+            if i not in source:
+                raise FileNotFoundError(f"{path}.split{i}")
+            name = source[i]
+            data.write(self.files[name].read(name))
+        data.seek(0)
+        return data
     def get_scenes(self):
         if self.scenes is None:
             path = "assets/bin/Data/data.unity3d"
-            if path not in self.files:
-                raise FileNotFoundError(path)
             # In split 1.6.x releases, both the APK and OBB can contain data.unity3d
-            self.scenes = UnityPy.load(*(archive.read(path) for archive in self.zips if path in archive.namelist()))
+            files = [archive.read(path) for archive in self.zips if path in archive.namelist()]
+            if not files:
+                with self.open(path) as f:
+                    files.append(f.read())
+            self.scenes = UnityPy.load(*files)
         return self.scenes
     def close(self):
         self.scenes = None
