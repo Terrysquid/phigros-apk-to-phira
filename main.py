@@ -1,5 +1,6 @@
 print("Info: Loading modules")
 import os, json, base64, struct, UnityPy, io, yaml, re, hashlib, random, traceback
+import string, unicodedata
 from math import floor, ceil
 from zipfile import ZipFile, ZIP_DEFLATED
 from pathlib import Path
@@ -344,7 +345,7 @@ def parse_catalog(catalog):
             entries.append((internal_id, dependency))
         yield key, entries
 
-def get_track_assets(catalog):
+def get_new_track_assets(catalog):
     internal_ids = catalog["m_InternalIds"]
     entries = list(parse_catalog(catalog))
     output = []
@@ -368,6 +369,46 @@ def get_track_assets(catalog):
     output = [(key.removeprefix("Assets/Tracks/"), value) for key, value in output
               if key.startswith("Assets/Tracks/") or re.fullmatch(r"[^/]+\.\d+/[^/]+", key)]
     output = [(key, value) for key, value in output if not key.startswith("#")]
+    return output
+
+def get_old_track_assets(zf, catalog, game_information):
+    # keep scene locations usable after the Unity environment is closed
+    def scene_location(ref):
+        file = ref.assetsfile
+        name = file.externals[ref.m_FileID - 1].path if ref.m_FileID else file.name
+        return name, ref.m_PathID
+
+    entries = list(parse_catalog(catalog))
+    bundles = {Path(path).name: path for path in zf.files if path.endswith(".bundle")}
+    media = {}
+    for key, locations in entries:
+        for internal_id, dependency in locations:
+            # a scene and its cover can share a key, but only the cover has a bundle dependency
+            if dependency == -1: continue
+            bundle = entries[dependency][0]
+            if bundle in bundles:
+                media[key] = (bundles[bundle], catalog["m_InternalIds"][internal_id])
+
+    output = []
+    for song in game_information["song"]["mainSongs"]:
+        song_id, key = song["songsId"], song["songsKey"]
+        for level, ref in song["charts"].items():
+            output.append((f"{song_id}/Chart_{level}.json", scene_location(ref)))
+
+        if key not in media:
+            key = key.strip("[]") # [PRAW] is stored as PRAW
+        if "TrackFile/" + key in media:
+            output.append((song_id + "/music.wav", media["TrackFile/" + key]))
+        elif "assets/SongsFile.acb" in zf.files:
+            # 1.5.3 uses cue names without spaces or ASCII punctuation
+            cue = "".join(c for c in unicodedata.normalize("NFKC", key) if not c.isspace() and c not in string.punctuation)
+            output.append((song_id + "/music.wav", ("assets/SongsFile.acb", cue)))
+        if key in media:
+            output.append((song_id + "/Illustration.jpg", media[key]))
+        elif song.get("illustration"):
+            output.append((song_id + "/Illustration.jpg", scene_location(song["illustration"])))
+        if key + "Blur" in media:
+            output.append((song_id + "/IllustrationBlur.jpg", media[key + "Blur"]))
     return output
 
 def iter_scene_objects(zf):
@@ -497,6 +538,7 @@ def load_old_game_information(zf):
         "composer": intro.composer, "illustrator": intro.illustrator, "previewTime": 0.0,
         "levels": [intro.level], "levelLabels": {intro.level: intro.levelLabel},
         "difficulty": [float(intro.levelLabel)], "charter": [intro.charter],
+        "illustration": intro.object5,
         "charts": {intro.level: intro.chart} if intro.chart.m_PathID else {}
     })
     return {"song": {"mainSongs": songs}}
@@ -558,7 +600,7 @@ def load_assets(apk_path, check_changes=False):
             print("Info: Using assets-only mode due to missing or unsupported song metadata")
             assets_only = True
 
-        output = get_track_assets(catalog)
+        output = get_new_track_assets(catalog)
         # sort output, prioritize 1. in songs 2. alphabetic, prevent special songs being treated earlier than normal songs
         output.sort(key=lambda x: (x[0].split("/")[0] not in songs, x[0]))
         print(f"Info: {len(output)} assets found")
