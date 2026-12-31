@@ -390,37 +390,116 @@ def load_new_game_information(zf, version_code=None):
         if obj.type.name != "MonoBehaviour": continue
         data = obj.read(check_read=False)
         if data.m_Script.m_PathID == 0: continue
-        try:
-            script_name = data.m_Script.read().m_Name
-        except FileNotFoundError:
-            continue
-        if script_name in ("GameInformation", "SongsBase"):
-            raw = obj.get_raw_data()
-            get_typetree_version_code = lambda path: int(re.fullmatch(r"typetree_(\d+).*\.json", path.name)[1])
-            for typetree_path in sorted(Path("typetrees").glob("typetree_*.json"), key=get_typetree_version_code, reverse=True): # extracted using Il2CppDumper and TypeTreeGenerator, from libil2cpp.so and global-metadata.dat
-                typetree_version_code = get_typetree_version_code(typetree_path)
-                if version_code != None and version_code < typetree_version_code:
-                    print(f"Info: Skipped typetree {typetree_path.name} for incompatible version code")
-                    continue
-                with open(typetree_path, encoding="utf-8") as f:
-                    typetree = json.load(f)
-                if script_name not in typetree: continue
-                try:
-                    # omit byte_size to use the slower Python reader, avoiding native UnityPyBoost crashes on mismatched typetrees
-                    reader = EndianBinaryReader(raw, obj.reader.endian)
-                    node = TypeTreeNode.from_list(typetree[script_name])
-                    game_information = read_typetree(node, reader, check_read=False)
-                    if script_name == "SongsBase":
-                        assert reader.Position == len(raw)
-                        fill_legacy_metadata(game_information["song"])
-                    # verify that at least one song exists, and there is one difficulty & charter per level
-                    assert any(game_information["song"].values()) and all(len(i["difficulty"]) == len(i["charter"]) == len(i["levels"]) for v in game_information["song"].values() for i in v)
-                    print(f"Info: Typetree {typetree_path.name} succeeded")
-                    return game_information
-                except (ValueError, EOFError, KeyError, TypeError, AssertionError, struct.error):
-                    print(f"Info: Typetree {typetree_path.name} failed, trying older typetrees")
+        try: script_name = data.m_Script.read().m_Name
+        except FileNotFoundError: continue
+        if script_name not in ("GameInformation", "SongsBase"): continue
+
+        raw = obj.get_raw_data()
+        get_typetree_version_code = lambda path: int(re.fullmatch(r"typetree_(\d+).*\.json", path.name)[1])
+        for typetree_path in sorted(Path("typetrees").glob("typetree_*.json"), key=get_typetree_version_code, reverse=True): # extracted using Il2CppDumper and TypeTreeGenerator, from libil2cpp.so and global-metadata.dat
+            typetree_version_code = get_typetree_version_code(typetree_path)
+            if version_code != None and version_code < typetree_version_code:
+                print(f"Info: Skipped typetree {typetree_path.name} for incompatible version code")
+                continue
+            with open(typetree_path, encoding="utf-8") as f:
+                typetree = json.load(f)
+            if script_name not in typetree: continue
+            try:
+                # omit byte_size to use the slower Python reader, avoiding native UnityPyBoost crashes on mismatched typetrees
+                reader = EndianBinaryReader(raw, obj.reader.endian)
+                node = TypeTreeNode.from_list(typetree[script_name])
+                game_information = read_typetree(node, reader, check_read=False)
+                if script_name == "SongsBase":
+                    assert reader.Position == len(raw)
+                    fill_legacy_metadata(game_information["song"])
+                # verify that at least one song exists, and there is one difficulty & charter per level
+                assert any(game_information["song"].values()) and all(len(i["difficulty"]) == len(i["charter"]) == len(i["levels"]) for v in game_information["song"].values() for i in v)
+                print(f"Info: Typetree {typetree_path.name} succeeded")
+                return game_information
+            except (ValueError, EOFError, KeyError, TypeError, AssertionError, struct.error):
+                print(f"Info: Typetree {typetree_path.name} failed, trying older typetrees")
     print("Info: No compatible typetree succeeded, using assets-only mode")
     return None
+
+def load_old_game_information(zf):
+    with open("typetrees/old_typetree_39_39.json", encoding="utf-8") as f:
+        trees = {name: TypeTreeNode.from_list(nodes) for name, nodes in json.load(f).items()}
+    song_difficulties = {}
+    song_information = {}
+    changed_charts = {}
+    intro = None
+    for obj in iter_scene_objects(zf):
+        if obj.type.name != "MonoBehaviour": continue
+        script = obj.read(check_read=False).m_Script
+        if script.m_PathID == 0: continue
+        try: script_name = script.read().m_Name
+        except FileNotFoundError: continue
+        if script_name not in trees: continue
+
+        raw = obj.get_raw_data()
+        reader = EndianBinaryReader(raw, obj.reader.endian)
+        data = read_typetree(trees[script_name], reader, as_dict=False, assetsfile=obj.assets_file, check_read=False)
+        # match SongsInformation and ChangeChartsWithKey by their shared GameObject
+        owner = (obj.assets_file.name, data.m_GameObject.m_PathID)
+        if script_name == "SongsBase":
+            if reader.Position != len(raw):
+                raise ValueError("Unsupported SongsBase layout")
+            for song in data.song.mainSongs + data.song.extraSongs:
+                song_difficulties[song.songsKey] = song.difficulty
+        elif script_name == "SongsInformation":
+            song_information[owner] = data
+        elif script_name == "ChangeChartsWithKey":
+            changed_charts[owner] = data.charts
+        elif script_name == "TouchToStart":
+            intro = data
+
+    keys = {song.songsKey or song.songsName for song in song_information.values()}
+    if not song_difficulties or intro is None or keys != song_difficulties.keys() or len(keys) != len(song_information):
+        raise ValueError("Incomplete scene song metadata")
+    if not changed_charts.keys() <= song_information.keys():
+        raise ValueError("Changed charts without matching song metadata")
+    songs = []
+    for owner, data in song_information.items():
+        key = data.songsKey or data.songsName
+        levels = list(data.levels)
+        labels = dict(zip(levels, data.levelLabels, strict=True))
+        difficulty = list(song_difficulties[key])
+        charter = list(data.charter)
+        charts = {}
+        for i, (level, ref) in enumerate(zip(levels, data.charts, strict=True)):
+            if not ref.m_PathID: continue
+            charts[level] = ref
+            charter[i] = charter[i] or data.defaultCharter
+        if data.legacyChart.m_PathID:
+            levels.append("Legacy")
+            labels["Legacy"] = data.legacyLevel
+            difficulty.append(0.0)
+            charter.append(data.legacyCharter)
+            charts["Legacy"] = data.legacyChart
+        for level, ref in zip(data.levels, changed_charts.get(owner, [])):
+            if not ref.m_PathID: continue
+            level += "_Changed"
+            levels.append(level)
+            labels[level] = ""
+            difficulty.append(0.0)
+            charter.append("")
+            charts[level] = ref
+        songs.append({
+            "songsId": sanitize_windows(key), "songsKey": key, "songsName": data.songsName,
+            "composer": data.composer, "illustrator": data.illustrator, "previewTime": data.previewTime,
+            "levels": levels, "levelLabels": labels, "difficulty": difficulty, "charter": charter,
+            "charts": charts
+        })
+    # use TouchToStart instead of SongsBase to get tutorial
+    key = intro.songsName
+    songs.append({
+        "songsId": sanitize_windows(key), "songsKey": key, "songsName": key,
+        "composer": intro.composer, "illustrator": intro.illustrator, "previewTime": 0.0,
+        "levels": [intro.level], "levelLabels": {intro.level: intro.levelLabel},
+        "difficulty": [float(intro.levelLabel)], "charter": [intro.charter],
+        "charts": {intro.level: intro.chart} if intro.chart.m_PathID else {}
+    })
+    return {"song": {"mainSongs": songs}}
 
 def load_assets(apk_path, check_changes=False):
     global assets_only
