@@ -94,6 +94,7 @@ class GameZip:
         self.zips = []
         self.files = {}
         self.scenes = None
+        self.shared_assets_cache = {}
         outer = ZipFile(path)
         self.add_zip(outer)
         if Path(path).suffix.lower() == ".xapk":
@@ -134,8 +135,27 @@ class GameZip:
                     files.append(f.read())
             self.scenes = UnityPy.load(*files)
         return self.scenes
+    def get_shared_assets(self, path):
+        if path in self.shared_assets_cache:
+            return self.shared_assets_cache[path]
+        if path.endswith(".bundle"):
+            with self.open(path) as f:
+                bundle = UnityPy.load(f.read())
+            assets = {name: ref for name, ref in bundle.container.items() if ref.type.name != "Sprite"}
+        else:
+            scene_path = "assets/bin/Data/" + path
+            if scene_path in self.files:
+                with self.open(scene_path) as f:
+                    scene = UnityPy.Environment().load_file(f.read(), name=path)
+            else:
+                scene = self.get_scenes().get_cab(path)
+                if scene is None: raise FileNotFoundError(path)
+            assets = scene.objects
+        self.shared_assets_cache[path] = assets
+        return assets
     def close(self):
         self.scenes = None
+        self.shared_assets_cache.clear()
         for zf in self.zips:
             zf.close()
     def __enter__(self):
@@ -285,7 +305,12 @@ def fill_legacy_metadata(song_groups):
 
 def get_data(zf, path, description):
     assert path != "", f"Missing {description}"
-    with zf.open(path) as f:
+    if isinstance(path, tuple): # old
+        source, key = path
+        if source.endswith(".acb"):
+            raise NotImplementedError("ACB/AWB audio is not supported yet")
+        return zf.get_shared_assets(source)[key].read()
+    with zf.open(path) as f: # new
         objs = [obj for obj in UnityPy.load(f.read()).objects if obj.type.name not in ["AssetBundle","Sprite"]]
         assert len(objs) == 1, f"Expected 1 object in {path}, got {len(objs)}"
         data = objs[0].read()
