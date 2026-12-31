@@ -153,6 +153,24 @@ class GameZip:
             assets = scene.objects
         self.shared_assets_cache[path] = assets
         return assets
+    def get_acb_audio(self, path, cue):
+        try:
+            import cricodecs
+        except ImportError as e:
+            raise ImportError("导出 ACB/AWB 音频需要 cricodecs: python -m pip install cricodecs") from e
+        if path not in self.shared_assets_cache:
+            with self.open(path) as f:
+                sheet = cricodecs.acb.load(f.read())
+            with self.open(path.removesuffix(".acb") + ".awb") as f:
+                bank = cricodecs.awb.load(f.read())
+            # the ACB only contains the beginning of each track
+            indexes = {}
+            for i in range(sheet.waveform_count):
+                entry = sheet.waveform_awb_entry(i, bank, prefer_stream_bank=True)
+                indexes[sheet.waveform_name(i)] = entry.awb_index
+            self.shared_assets_cache[path] = bank, indexes
+        bank, indexes = self.shared_assets_cache[path]
+        return cricodecs.hca.decode(bank.file_bytes(indexes[cue]))
     def close(self):
         self.scenes = None
         self.shared_assets_cache.clear()
@@ -308,7 +326,7 @@ def get_data(zf, path, description):
     if isinstance(path, tuple): # old
         source, key = path
         if source.endswith(".acb"):
-            raise NotImplementedError("ACB/AWB audio is not supported yet")
+            return zf.get_acb_audio(source, key)
         return zf.get_shared_assets(source)[key].read()
     with zf.open(path) as f: # new
         objs = [obj for obj in UnityPy.load(f.read()).objects if obj.type.name not in ["AssetBundle","Sprite"]]
@@ -319,6 +337,7 @@ def get_data(zf, path, description):
 def get_content(data, suffix):
     assert suffix in [".wav",".json",".jpg",".png"], f"Unknown suffix {suffix}"
     if suffix == ".wav":
+        if isinstance(data, bytes): return data
         assert len(data.samples) == 1, f"Expected 1 sample, got {len(data.samples)}"
         return next(iter(data.samples.values()))
     if suffix == ".json":
@@ -335,7 +354,7 @@ def convert_audio(content, audio_format):
     try:
         import soundfile
     except ImportError as e:
-        raise ImportError("OGG/MP3 export requires soundfile") from e
+        raise ImportError("OGG/MP3 导出需要 soundfile: python -m pip install soundfile") from e
     buf = io.BytesIO()
     with soundfile.SoundFile(io.BytesIO(content)) as source:
         subtype = "VORBIS" if audio_format == "OGG" else None
@@ -955,7 +974,7 @@ def export():
             print(f"Error: Failed to export: {type(e).__name__}: {e}")
             traceback.print_exc()
             if isinstance(e, ImportError):
-                root.after(0, lambda: messagebox.showerror("缺少可选依赖", "OGG/MP3 导出需要 soundfile, 请执行: python -m pip install soundfile"))
+                root.after(0, lambda msg=str(e): messagebox.showerror("缺少可选依赖", msg))
             root.after(0, lambda: set_info("导出失败"))
             root.after(0, lambda: set_buttons_state("normal"))
         else:

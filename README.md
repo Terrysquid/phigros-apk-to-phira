@@ -33,6 +33,7 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
          - 全选：`Ctrl+A` 或点击全选
 
    4. **导出谱面**
+      - 导出使用 ACB/AWB 音频的版本（如 1.5.3）时需要额外安装 `cricodecs`（`pip install cricodecs`）
       - 输出路径：`output/[难度 定数] 曲目名称 (曲目 ID).zip`
       - 可以直接导入 Phira
 
@@ -74,6 +75,7 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
 
 | 版本号 | 版本 |
 | ---: | --- |
+| 31 | 1.5.3 |
 | 39 | 1.6.3 |
 | 41 | 1.6.4 |
 | 42 | 1.6.5 |
