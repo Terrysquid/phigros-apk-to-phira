@@ -571,19 +571,29 @@ def load_old_game_information(zf):
 def load_assets(apk_path, check_changes=False):
     global assets_only
     assets_only = False
-    if check_changes:
-        new_song_ids.clear()
-        new_charts.clear()
-        changed_charts.clear()
-        current_asset_hashes = {}
-        current_difficulties = {}
     with GameZip(apk_path) as zf:
-        with zf.open("assets/aa/catalog.json") as f:
+        old_format = "assets/aa/catalog.json" not in zf.files
+        if check_changes or old_format:
+            new_song_ids.clear()
+            new_charts.clear()
+            changed_charts.clear()
+        if old_format: check_changes = False
+        if check_changes:
+            current_asset_hashes = {}
+            current_difficulties = {}
+
+        catalog_path = "assets/aa/Android/catalog.json" if old_format else "assets/aa/catalog.json"
+        with zf.open(catalog_path) as f:
             catalog = json.load(f)
         print("Info: Input files found")
 
-        version_code = get_version_code(apk_path)
-        game_information = load_new_game_information(zf, version_code)
+        if old_format:
+            game_information = load_old_game_information(zf)
+            output = get_old_track_assets(zf, catalog, game_information)
+        else:
+            game_information = load_new_game_information(zf, get_version_code(apk_path))
+            output = get_new_track_assets(catalog)
+
         if game_information != None:
             for k,v in game_information["song"].items():
                 for i in v:
@@ -625,7 +635,6 @@ def load_assets(apk_path, check_changes=False):
             print("Info: Using assets-only mode due to missing or unsupported song metadata")
             assets_only = True
 
-        output = get_new_track_assets(catalog)
         # sort output, prioritize 1. in songs 2. alphabetic, prevent special songs being treated earlier than normal songs
         output.sort(key=lambda x: (x[0].split("/")[0] not in songs, x[0]))
         print(f"Info: {len(output)} assets found")
