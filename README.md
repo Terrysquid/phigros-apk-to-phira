@@ -9,17 +9,18 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
 运行 `main.py`
 
    1. **加载文件**
-      - 选择文件 / 从TapTap下载文件（输入路径：`input/`）
-      - 加载 / 检查并加载
-      - 检查并加载会记录曲目ID、定数、谱面文件，并比对上一次记录，便于发现新曲 / 定数 / 谱面变化
-      - 每次检查成功后，以当前 APK/XAPK 更新比较记录，移除已不存在的曲目 / 谱面记录；因此可先加载旧版本，再加载新版本来查看变化
+      - 选择文件 / 从 TapTap 下载文件（输入路径：`input/`）
+      - 点击加载，程序会自动识别文件格式并加载曲目列表
+      - 1.6.4 及以上版本会记录曲目 ID、定数和谱面文件的哈希值，并与上一次记录比对，便于发现新曲 / 定数 / 谱面变化
+      - 每次检查成功后，以当前 APK/XAPK 更新比较记录，移除已不存在的曲目 / 谱面记录；可先加载旧版本，再加载新版本来查看变化
+      - 1.6.3 及更早版本会跳过检查
 
    2. **搜索曲目（可以留空）**
       - 搜索曲目名称 / ID
       - 筛选难度
          - `Other` 包含 `Legacy` 等特殊难度
       - 筛选定数范围
-      - 高级筛选（需要检查并加载）
+      - 高级筛选（仅限 1.6.4 及以上版本）
          - 新曲：相较上次检查新增的曲目
          - 新谱：已有曲目中相较上次检查新增的谱面
          - 改谱：已有曲目中相较上次检查发生变化的谱面
@@ -27,12 +28,12 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
    3. **选择曲目**
       - 在候选曲目列表中，
          - 单击选择
-         - 双击获取曲目ID
+         - 双击获取曲目 ID
          - 多选：`Ctrl` / `Shift` + 单击或拖动
          - 全选：`Ctrl+A` 或点击全选
 
    4. **导出谱面**
-      - 输出路径：`output/xxx.zip`
+      - 输出路径：`output/[难度 定数] 曲目名称 (曲目 ID).zip`
       - 可以直接导入 Phira
 
 ## 设置
@@ -42,12 +43,11 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
 - **导出 Blur 曲绘**（默认关闭）：额外导出 `illustrationBlur.jpg`
 - **音频格式**（默认 `WAV`）：可选择 `WAV`、`OGG` 或 `MP3`，选择 `OGG` 或 `MP3` 需要额外安装 `soundfile`（`pip install soundfile`）
 
-若原包缺少某种可选曲绘，导出时会自动跳过该项。例如，2.3.3 有 Blur 曲绘，但没有 LowRes 曲绘。
+若原包缺少某种可选曲绘，导出时会自动跳过该项。例如，1.6.3 和 2.3.3 有 Blur 曲绘，但没有 LowRes 曲绘
 
 ## 导出内容
 
-每个zip包含：
-- 曲目 ID
+每个 ZIP 包含：
 - `chart.json`：谱面文件
 - `music.wav` / `music.ogg` / `music.mp3`：音频文件（由设置中的音频格式决定）
 - `illustration.jpg`：曲绘文件
@@ -68,12 +68,13 @@ Extract files from Phigros APK/XAPK and create zips for Phira.
 
 - 版本号 113 (3.9.1) 及以上：导出全部内容
 - 版本号 41 (1.6.4) 至 112：导出全部内容（使用旧版 typetree）
-- 版本号 41 以下：暂不支持
+- 版本号 41 以下：部分支持，正在完善中
 
 已检查版本：
 
 | 版本号 | 版本 |
 | ---: | --- |
+| 39 | 1.6.3 |
 | 41 | 1.6.4 |
 | 42 | 1.6.5 |
 | 43 | 1.6.5 |

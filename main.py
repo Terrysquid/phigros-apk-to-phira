@@ -544,7 +544,7 @@ def load_old_game_information(zf):
             charts["Legacy"] = data.legacyChart
         for level, ref in zip(data.levels, changed_charts.get(owner, [])):
             if not ref.m_PathID: continue
-            level += "_Changed"
+            level += "_Error"
             levels.append(level)
             labels[level] = ""
             difficulty.append(0.0)
