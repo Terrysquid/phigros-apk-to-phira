@@ -146,6 +146,11 @@ class GameZip:
             if scene_path in self.files:
                 with self.open(scene_path) as f:
                     scene = UnityPy.Environment().load_file(f.read(), name=path)
+                # UnityPy resolves streamed AudioClips in the same environment as the scene
+                resource = path.removesuffix(".assets") + ".resource"
+                if "assets/bin/Data/" + resource in self.files:
+                    with self.open("assets/bin/Data/" + resource) as f:
+                        scene.environment.load_file(f.read(), name=resource)
             else:
                 scene = self.get_scenes().get_cab(path)
                 if scene is None: raise FileNotFoundError(path)
@@ -453,6 +458,8 @@ def get_old_track_assets(zf, catalog, game_information):
             # 1.5.3 uses cue names without spaces or ASCII punctuation
             cue = "".join(c for c in unicodedata.normalize("NFKC", key) if not c.isspace() and c not in string.punctuation)
             output.append((song_id + "/music.wav", ("assets/SongsFile.acb", cue)))
+        elif song.get("music"):
+            output.append((song_id + "/music.wav", scene_location(song["music"])))
         if key in media:
             output.append((song_id + "/Illustration.jpg", media[key]))
         elif song.get("illustration"):
@@ -609,6 +616,7 @@ def parse_old_game_information(objects, trees):
             "songsId": sanitize_windows(key), "songsKey": key, "songsName": data.songsName,
             "composer": data.composer, "illustrator": data.illustrator, "previewTime": data.previewTime,
             "levels": levels, "levelLabels": labels, "difficulty": difficulty, "charter": charter,
+            "music": getattr(data, "audio", None),
             "charts": charts
         })
     # use TouchToStart instead of SongsBase to get tutorial
@@ -618,6 +626,7 @@ def parse_old_game_information(objects, trees):
         "composer": intro.composer, "illustrator": intro.illustrator, "previewTime": 0.0,
         "levels": [intro.level], "levelLabels": {intro.level: intro.levelLabel},
         "difficulty": [float(intro.levelLabel)], "charter": [intro.charter],
+        "music": intro.object4 if intro.object4.m_PathID else None,
         "illustration": intro.object5,
         "charts": {intro.level: intro.chart} if intro.chart.m_PathID else {}
     })
