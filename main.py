@@ -34,7 +34,6 @@ if os.path.exists(song_ids_path):
 new_song_ids = set()
 new_charts = set()
 changed_charts = set()
-assets_only = False
 asset_hashes = {}
 if os.path.exists(asset_hashes_path):
     with open(asset_hashes_path, "r", encoding="utf-8") as f:
@@ -514,8 +513,7 @@ def load_new_game_information(zf, version_code=None):
                 continue
             print(f"Info: Typetree {path.name} succeeded")
             return game_information
-    print("Info: No compatible typetree succeeded, using assets-only mode")
-    return None
+    raise ValueError("No compatible typetree found")
 
 def load_old_game_information(zf, version_code=None):
     if version_code != None: print(f"Info: Got version code {version_code}")
@@ -619,8 +617,6 @@ def parse_old_game_information(objects, trees):
     return {"song": {"mainSongs": songs}}
 
 def load_assets(apk_path, check_changes=False):
-    global assets_only
-    assets_only = False
     with GameZip(apk_path) as zf:
         old_format = "assets/aa/catalog.json" not in zf.files
         if check_changes or old_format:
@@ -644,46 +640,42 @@ def load_assets(apk_path, check_changes=False):
             game_information = load_new_game_information(zf, get_version_code(apk_path))
             output = get_new_track_assets(catalog)
 
-        if game_information != None:
-            for k,v in game_information["song"].items():
-                for i in v:
-                    song_id = i["songsId"]
-                    song = songs.setdefault(song_id, Song())
-                    song.key = i["songsKey"]
-                    song.name = i["songsName"]
-                    song.difficulty = [round(j,1) for j in i["difficulty"]]
-                    song.illustrator = i["illustrator"]
-                    song.charter = i["charter"]
-                    song.composer = i["composer"]
-                    song.levels = i["levels"]
-                    song.music = [""] * len(song.levels)
-                    song.charts = [""] * len(song.levels)
-                    song.illustration = [""] * len(song.levels)
-                    song.illustration_lowres = [""] * len(song.levels)
-                    song.illustration_blur = [""] * len(song.levels)
-                    if check_changes and song_id not in song_ids and song_id not in new_song_ids:
-                        last_index = next(j for j in range(len(song.difficulty) - 1, -1, -1) if song.difficulty[j] != 0)
-                        print(f"Info: New song ID found: [{song.levels[last_index]} {song.difficulty[last_index]:.1f}] {song_id}")
-                        new_song_ids.add(song_id)
-                    song.preview_time = i["previewTime"]
-                    song.preview_end_time = i.get("previewEndTime", "") # legacy versions missing previewEndTime
-                    assert len(song.difficulty) == len(song.charter) == len(song.levels), f"List length inconsistency with {len(song.difficulty)} {len(song.charter)} {len(song.levels)}"
-                    if check_changes:
-                        old = difficulties.get(song_id)
-                        new = {level: song.difficulty[j] for j,level in enumerate(song.levels)}
-                        if old != None:
-                            for level,n in new.items():
-                                o = old.get(level)
-                                if o != n:
-                                    if o == None or o == 0:
-                                        print(f"Info: New level for {song_id}: {level} ({n:.1f})")
-                                    else:
-                                        print(f"Info: Difficulty changed for {song_id} {level}: {o:.1f} -> {n:.1f}")
-                        current_difficulties[song_id] = new
-            print(f"Info: {len(songs)} songs found")
-        else:
-            print("Info: Using assets-only mode due to missing or unsupported song metadata")
-            assets_only = True
+        for group in game_information["song"].values():
+            for i in group:
+                song_id = i["songsId"]
+                song = songs.setdefault(song_id, Song())
+                song.key = i["songsKey"]
+                song.name = i["songsName"]
+                song.difficulty = [round(j,1) for j in i["difficulty"]]
+                song.illustrator = i["illustrator"]
+                song.charter = i["charter"]
+                song.composer = i["composer"]
+                song.levels = i["levels"]
+                song.music = [""] * len(song.levels)
+                song.charts = [""] * len(song.levels)
+                song.illustration = [""] * len(song.levels)
+                song.illustration_lowres = [""] * len(song.levels)
+                song.illustration_blur = [""] * len(song.levels)
+                if check_changes and song_id not in song_ids and song_id not in new_song_ids:
+                    last_index = next(j for j in range(len(song.difficulty) - 1, -1, -1) if song.difficulty[j] != 0)
+                    print(f"Info: New song ID found: [{song.levels[last_index]} {song.difficulty[last_index]:.1f}] {song_id}")
+                    new_song_ids.add(song_id)
+                song.preview_time = i["previewTime"]
+                song.preview_end_time = i.get("previewEndTime", "") # legacy versions missing previewEndTime
+                assert len(song.difficulty) == len(song.charter) == len(song.levels), f"List length inconsistency with {len(song.difficulty)} {len(song.charter)} {len(song.levels)}"
+                if check_changes:
+                    old = difficulties.get(song_id)
+                    new = {level: song.difficulty[j] for j,level in enumerate(song.levels)}
+                    if old != None:
+                        for level,n in new.items():
+                            o = old.get(level)
+                            if o != n:
+                                if o == None or o == 0:
+                                    print(f"Info: New level for {song_id}: {level} ({n:.1f})")
+                                else:
+                                    print(f"Info: Difficulty changed for {song_id} {level}: {o:.1f} -> {n:.1f}")
+                    current_difficulties[song_id] = new
+        print(f"Info: {len(songs)} songs found")
 
         # sort output, prioritize 1. in songs 2. alphabetic, prevent special songs being treated earlier than normal songs
         output.sort(key=lambda x: (x[0].split("/")[0] not in songs, x[0]))
@@ -794,7 +786,7 @@ def search():
         for index in range(len(song.levels)):
             level = song.levels[index]
             difficulty = song.difficulty[index]
-            is_other = level not in ["EZ", "HD", "IN", "AT"] or (not assets_only and difficulty == 0)
+            is_other = level not in ["EZ", "HD", "IN", "AT"] or difficulty == 0
             if output_levels and not (level in output_levels or (is_other and "Other" in output_levels)): continue
             if not (output_difficulty_min <= difficulty <= output_difficulty_max): continue
             if new_song_var.get() or new_chart_var.get() or changed_chart_var.get():
