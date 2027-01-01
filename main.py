@@ -507,7 +507,7 @@ def load_new_game_information(zf, version_code=None):
     return None
 
 def load_old_game_information(zf):
-    with open("typetrees/old_typetree_39_39.json", encoding="utf-8") as f:
+    with open("typetrees/old_typetree_30_40.json", encoding="utf-8") as f:
         trees = {name: TypeTreeNode.from_list(nodes) for name, nodes in json.load(f).items()}
     song_difficulties = {}
     song_information = {}
