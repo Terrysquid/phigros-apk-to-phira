@@ -313,7 +313,7 @@ def add_level(song, level):
         song.illustration_blur.append("")
 
 def fill_legacy_metadata(song_groups):
-    # Some 1.6.x songs list Legacy without its difficulty or charter.
+    # some 1.6.x songs list Legacy without its difficulty or charter
     for group in song_groups.values():
         for item in group:
             levels = item["levels"]
@@ -469,24 +469,30 @@ def iter_scene_objects(zf):
     elif "assets/bin/Data/data.unity3d" in zf.files:
         yield from zf.get_scenes().objects
 
+# typetrees extracted using Il2CppDumper and TypeTreeGenerator, from libil2cpp.so and global-metadata.dat
+def get_typetree_paths(pattern, version_code):
+    def priority(path):
+        start, end = map(float, path.stem.split("_")[-2:])
+        matches = version_code is not None and start <= version_code <= end
+        return matches, start
+    return sorted(Path("typetrees").glob(pattern), key=priority, reverse=True)
+
 def load_new_game_information(zf, version_code=None):
     if version_code != None: print(f"Info: Got version code {version_code}")
+    objects = []
     for obj in iter_scene_objects(zf):
         if obj.type.name != "MonoBehaviour": continue
-        data = obj.read(check_read=False)
-        if data.m_Script.m_PathID == 0: continue
-        try: script_name = data.m_Script.read().m_Name
+        script = obj.read(check_read=False).m_Script
+        if script.m_PathID == 0: continue
+        try: script_name = script.read().m_Name
         except FileNotFoundError: continue
-        if script_name not in ("GameInformation", "SongsBase"): continue
+        if script_name in ("GameInformation", "SongsBase"):
+            objects.append((script_name, obj))
 
+    for script_name, obj in objects:
         raw = obj.get_raw_data()
-        get_typetree_version_code = lambda path: int(re.fullmatch(r"typetree_(\d+).*\.json", path.name)[1])
-        for typetree_path in sorted(Path("typetrees").glob("typetree_*.json"), key=get_typetree_version_code, reverse=True): # extracted using Il2CppDumper and TypeTreeGenerator, from libil2cpp.so and global-metadata.dat
-            typetree_version_code = get_typetree_version_code(typetree_path)
-            if version_code != None and version_code < typetree_version_code:
-                print(f"Info: Skipped typetree {typetree_path.name} for incompatible version code")
-                continue
-            with open(typetree_path, encoding="utf-8") as f:
+        for path in get_typetree_paths("typetree_*.json", version_code):
+            with open(path, encoding="utf-8") as f:
                 typetree = json.load(f)
             if script_name not in typetree: continue
             try:
@@ -494,33 +500,53 @@ def load_new_game_information(zf, version_code=None):
                 reader = EndianBinaryReader(raw, obj.reader.endian)
                 node = TypeTreeNode.from_list(typetree[script_name])
                 game_information = read_typetree(node, reader, check_read=False)
+                song_groups = game_information["song"]
                 if script_name == "SongsBase":
-                    assert reader.Position == len(raw)
-                    fill_legacy_metadata(game_information["song"])
-                # verify that at least one song exists, and there is one difficulty & charter per level
-                assert any(game_information["song"].values()) and all(len(i["difficulty"]) == len(i["charter"]) == len(i["levels"]) for v in game_information["song"].values() for i in v)
-                print(f"Info: Typetree {typetree_path.name} succeeded")
-                return game_information
+                    if reader.Position != len(raw):
+                        raise ValueError("Unsupported SongsBase layout")
+                    fill_legacy_metadata(song_groups)
+                if not any(song_groups.values()):
+                    raise ValueError("No songs found")
+                if not all(len(i["difficulty"]) == len(i["charter"]) == len(i["levels"]) for v in song_groups.values() for i in v):
+                    raise ValueError("Inconsistent song metadata")
             except (ValueError, EOFError, KeyError, TypeError, AssertionError, struct.error):
-                print(f"Info: Typetree {typetree_path.name} failed, trying older typetrees")
+                print(f"Info: Typetree {path.name} failed")
+                continue
+            print(f"Info: Typetree {path.name} succeeded")
+            return game_information
     print("Info: No compatible typetree succeeded, using assets-only mode")
     return None
 
-def load_old_game_information(zf):
-    with open("typetrees/old_typetree_30_40.json", encoding="utf-8") as f:
-        trees = {name: TypeTreeNode.from_list(nodes) for name, nodes in json.load(f).items()}
-    song_difficulties = {}
-    song_information = {}
-    changed_charts = {}
-    intro = None
+def load_old_game_information(zf, version_code=None):
+    if version_code != None: print(f"Info: Got version code {version_code}")
+    objects = []
     for obj in iter_scene_objects(zf):
         if obj.type.name != "MonoBehaviour": continue
         script = obj.read(check_read=False).m_Script
         if script.m_PathID == 0: continue
         try: script_name = script.read().m_Name
         except FileNotFoundError: continue
-        if script_name not in trees: continue
+        if script_name in ("SongsBase", "SongsInformation", "ChangeChartsWithKey", "TouchToStart"):
+            objects.append((script_name, obj))
 
+    for path in get_typetree_paths("old_typetree_*.json", version_code):
+        with open(path, encoding="utf-8") as f:
+            trees = {name: TypeTreeNode.from_list(nodes) for name, nodes in json.load(f).items()}
+        try:
+            game_information = parse_old_game_information(objects, trees)
+        except (ValueError, EOFError, KeyError, TypeError, AssertionError, struct.error):
+            print(f"Info: Typetree {path.name} failed")
+            continue
+        print(f"Info: Typetree {path.name} succeeded")
+        return game_information
+    raise ValueError("No compatible old typetree found")
+
+def parse_old_game_information(objects, trees):
+    song_difficulties = {}
+    song_information = {}
+    changed_charts = {}
+    intro = None
+    for script_name, obj in objects:
         raw = obj.get_raw_data()
         reader = EndianBinaryReader(raw, obj.reader.endian)
         data = read_typetree(trees[script_name], reader, as_dict=False, assetsfile=obj.assets_file, check_read=False)
@@ -536,6 +562,9 @@ def load_old_game_information(zf):
         elif script_name == "ChangeChartsWithKey":
             changed_charts[owner] = data.charts
         elif script_name == "TouchToStart":
+            # a mismatched layout can still read the tutorial with shifted fields
+            if not data.level or not data.levelLabel.isdecimal():
+                raise ValueError("Invalid tutorial level")
             intro = data
 
     keys = {song.songsKey or song.songsName for song in song_information.values()}
@@ -550,6 +579,8 @@ def load_old_game_information(zf):
         labels = dict(zip(levels, data.levelLabels, strict=True))
         difficulty = list(song_difficulties[key])
         charter = list(data.charter)
+        if not len(difficulty) == len(charter) == len(levels):
+            raise ValueError("Inconsistent song metadata")
         charts = {}
         for i, (level, ref) in enumerate(zip(levels, data.charts, strict=True)):
             if not ref.m_PathID: continue
@@ -607,7 +638,7 @@ def load_assets(apk_path, check_changes=False):
         print("Info: Input files found")
 
         if old_format:
-            game_information = load_old_game_information(zf)
+            game_information = load_old_game_information(zf, get_version_code(apk_path))
             output = get_old_track_assets(zf, catalog, game_information)
         else:
             game_information = load_new_game_information(zf, get_version_code(apk_path))
