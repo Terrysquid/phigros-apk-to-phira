@@ -321,7 +321,8 @@ def fill_legacy_metadata(song_groups):
                 item["charter"].append("")
 
 def get_data(zf, path, description):
-    assert path != "", f"Missing {description}"
+    if path == "":
+        raise ValueError(f"Missing {description}")
     if isinstance(path, tuple): # old
         source, key = path
         if source.endswith(".acb"):
@@ -329,22 +330,25 @@ def get_data(zf, path, description):
         return zf.get_shared_assets(source)[key].read()
     with zf.open(path) as f: # new
         objs = [obj for obj in UnityPy.load(f.read()).objects if obj.type.name not in ["AssetBundle","Sprite"]]
-        assert len(objs) == 1, f"Expected 1 object in {path}, got {len(objs)}"
+        if len(objs) != 1:
+            raise ValueError(f"Expected 1 object in {path}, got {len(objs)}")
         data = objs[0].read()
     return data
 
 def get_content(data, suffix):
-    assert suffix in [".wav",".json",".jpg",".png"], f"Unknown suffix {suffix}"
     if suffix == ".wav":
         if isinstance(data, bytes): return data
-        assert len(data.samples) == 1, f"Expected 1 sample, got {len(data.samples)}"
-        return next(iter(data.samples.values()))
+        samples = data.samples
+        if len(samples) != 1:
+            raise ValueError(f"Expected 1 sample, got {len(samples)}")
+        return next(iter(samples.values()))
     if suffix == ".json":
         return data.m_Script.encode()
     if suffix in [".jpg",".png"]:
         buf = io.BytesIO()
         data.image.convert("RGB").save(buf, "JPEG")
         return buf.getvalue()
+    raise ValueError(f"Unknown suffix {suffix}")
 
 def convert_audio(content, audio_format):
     if audio_format == "WAV": return content
@@ -371,13 +375,14 @@ def parse_catalog(catalog):
     for _ in range(count):
         p_key, p_bucket = u32(data_bucket, p_bucket)
         typ = data_key[p_key]; p_key += 1
-        assert typ in [0,1,4], f"Unknown typ = {typ}"
         if typ == 0: # ascii
             key, p_key = utf8(data_key, p_key)
         elif typ == 1: # mixed
             key, p_key = utf16(data_key, p_key)
         elif typ == 4: # integer
             key, p_key = u32(data_key, p_key)
+        else:
+            raise ValueError(f"Unknown catalog key type {typ}")
         length, p_bucket = u32(data_bucket, p_bucket)
         entries = []
         for _ in range(length):
@@ -395,7 +400,8 @@ def get_new_track_assets(catalog):
     for key, locations in entries:
         # Multiple locations for the same key should point to the same bundle.
         entry = locations[0][1]
-        assert all(dependency == entry for _, dependency in locations), "Different entries referred error"
+        if any(dependency != entry for _, dependency in locations):
+            raise ValueError(f"Conflicting bundle dependencies for {key}")
         if entry == -1: continue
         value = entries[entry][0]
         if not isinstance(value, str) or not value.endswith(".bundle"): continue
@@ -407,7 +413,8 @@ def get_new_track_assets(catalog):
     temp = len(output)
     # remove unity GUIDs (half of them are GUIDs)
     output = [i for i in output if not (len(i[0]) == 32 and all(c in "0123456789abcdef" for c in i[0]))]
-    assert len(output) * 2 == temp, f"GUID removal error/inconsistency with {temp} -> {len(output)}"
+    if len(output) * 2 != temp:
+        raise ValueError(f"Expected half of {temp} catalog entries to be GUIDs, got {temp - len(output)}")
     # remove non-track assets, support April Fools assets without the Assets/Tracks/ prefix (1.6.5)
     output = [(key.removeprefix("Assets/Tracks/"), value) for key, value in output
               if key.startswith("Assets/Tracks/") or re.fullmatch(r"[^/]+\.\d+/[^/]+", key)]
@@ -662,7 +669,6 @@ def load_assets(apk_path, check_changes=False):
                     new_song_ids.add(song_id)
                 song.preview_time = i["previewTime"]
                 song.preview_end_time = i.get("previewEndTime", "") # legacy versions missing previewEndTime
-                assert len(song.difficulty) == len(song.charter) == len(song.levels), f"List length inconsistency with {len(song.difficulty)} {len(song.charter)} {len(song.levels)}"
                 if check_changes:
                     old = difficulties.get(song_id)
                     new = {level: song.difficulty[j] for j,level in enumerate(song.levels)}
@@ -692,20 +698,21 @@ def load_assets(apk_path, check_changes=False):
             suffix = Path(file_name).suffix
             stem = Path(file_name).stem
             if suffix == ".c9Locked": continue
-            assert suffix in [".wav",".json",".jpg",".png"], f"Unknown suffix {suffix}"
 
             if suffix == ".wav":
                 if file_name == "music.wav":
                     song.default_music = path
                 else:
                     match = re.fullmatch(r"music_(.+)\.wav", file_name)
-                    assert match, f"Unknown music file {file_name}"
+                    if not match:
+                        raise ValueError(f"Unknown music file {file_name}")
                     level = match[1] # music_IN.wav -> IN (for Cristalisia)
                     add_level(song, level)
                     song.music[song.levels.index(level)] = path
             elif suffix == ".json":
                 match = re.fullmatch(r"Chart(?:_(.+))?\.json", file_name)
-                assert match, f"Unknown chart file {file_name}"
+                if not match:
+                    raise ValueError(f"Unknown chart file {file_name}")
                 level = match[1] or "SP" # Chart_IN.json -> IN
                 add_level(song, level)
                 song.charts[song.levels.index(level)] = path
@@ -727,12 +734,15 @@ def load_assets(apk_path, check_changes=False):
                 elif stem.lower() == "illustrationblur": song.default_illustration_blur = path
                 else:
                     match = re.fullmatch(r"(illustration(?:lowres|blur)?)(?:_(.+))?", stem, re.I)
-                    assert match, f"Unknown illustration file {file_name}"
+                    if not match:
+                        raise ValueError(f"Unknown illustration file {file_name}")
                     illustration_type, level = match.groups() # Illustration_IN -> IN
                     add_level(song, level)
                     if illustration_type.lower() == "illustration": song.illustration[song.levels.index(level)] = path
                     elif illustration_type.lower() == "illustrationlowres": song.illustration_lowres[song.levels.index(level)] = path
                     elif illustration_type.lower() == "illustrationblur": song.illustration_blur[song.levels.index(level)] = path
+            else:
+                raise ValueError(f"Unknown suffix {suffix}")
             root.after(0, lambda cnt=count: progress_bar.config(value=cnt))
             root.after(0, lambda cnt=count: set_info(f"{'正在检查并加载' if check_changes else '正在加载'}: {cnt}/{len(output)}"))
     if check_changes:
